@@ -101,9 +101,11 @@ func (f *flight[K, V]) finish(key K, c *call[V], v V, err error) {
 	c.val, c.err = v, err
 	hooks := c.hooks
 	c.hooks = nil
+	// Publish completion under the same lock as notify. Otherwise a
+	// late subscriber can miss both the hook list and the done signal.
+	close(c.done)
 	f.mu.Unlock()
 	c.cancel()
-	close(c.done)
 	for _, h := range hooks {
 		h()
 	}
