@@ -1,6 +1,7 @@
 package meshopt
 
 import (
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -574,6 +575,20 @@ func BenchmarkSimplify(b *testing.B) {
 	b.ReportMetric(float64(len(s.idx)/3), "tris")
 	for b.Loop() {
 		Simplify(s.pos, s.stride, s.idx, len(s.idx)/2, 0, nil)
+	}
+}
+
+// BenchmarkSimplifySizes halves spheres from about 1,000 to 100,000
+// triangles, where the edge queue dominates the cost.
+func BenchmarkSimplifySizes(b *testing.B) {
+	for _, sz := range []struct{ cols, rows int }{{32, 16}, {128, 96}, {256, 196}} {
+		s := uvSphere(sz.cols, sz.rows, 1)
+		b.Run(fmt.Sprintf("tris=%d", len(s.idx)/3), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				Simplify(s.pos, s.stride, s.idx, len(s.idx)/2, 0, nil)
+			}
+		})
 	}
 }
 

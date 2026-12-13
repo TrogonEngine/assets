@@ -1,9 +1,6 @@
 package meshopt
 
-import (
-	"container/heap"
-	"math"
-)
+import "math"
 
 const (
 	// boundaryWeight scales the planes that hold open borders in place,
@@ -76,8 +73,8 @@ func Simplify(pos []float32, stride int, indices []uint32, target int, maxError 
 			})
 		}
 		n, stop := 0, false
-		for s.h.Len() > 0 && s.live*3 > target {
-			e := heap.Pop(&s.h).(edge)
+		for len(s.h) > 0 && s.live*3 > target {
+			e := s.h.pop()
 			if s.flags[e.from]&flagRemoved != 0 || s.flags[e.to]&flagRemoved != 0 ||
 				s.ver[e.from] != e.vf || s.ver[e.to] != e.vt {
 				continue // stale
@@ -189,6 +186,10 @@ func newSimplifier(pos []float32, stride int, indices []uint32, lock []bool) *si
 			}
 		}
 	}
+	// A closed mesh has 3/2 edges per triangle, and every collapse queues
+	// its kept position's edges again: room for twice the triangles holds
+	// the queue without growing it in most passes.
+	s.h = make(edgeHeap, 0, 2*s.live)
 	return s
 }
 
@@ -242,9 +243,9 @@ func (s *simplifier) push(a, b int32) {
 	}
 	switch {
 	case ab && (!ba || cab <= cba):
-		heap.Push(&s.h, edge{cost: cab, from: a, to: b, vf: s.ver[a], vt: s.ver[b]})
+		s.h.push(edge{cost: cab, from: a, to: b, vf: s.ver[a], vt: s.ver[b]})
 	case ba:
-		heap.Push(&s.h, edge{cost: cba, from: b, to: a, vf: s.ver[b], vt: s.ver[a]})
+		s.h.push(edge{cost: cba, from: b, to: a, vf: s.ver[b], vt: s.ver[a]})
 	}
 }
 
@@ -370,14 +371,16 @@ type edge struct {
 	vf, vt   uint32
 }
 
-// edgeHeap is a min-heap of edges by cost, ties broken by ids so the
-// order is total.
+// edgeHeap is a 4-ary min-heap of edges by cost, ties broken by ids so
+// the order is total. Written for edge rather than with container/heap,
+// pushing and popping neither box an edge in an interface nor call Less
+// and Swap through one, and four children a node halve the heap's depth,
+// so a pop touches fewer cache lines. Any heap pops the same sequence of
+// live edges: no two live edges are equal, and stale ones are skipped.
 type edgeHeap []edge
 
-func (h edgeHeap) Len() int { return len(h) }
-
-func (h edgeHeap) Less(i, j int) bool {
-	a, b := &h[i], &h[j]
+// less orders edges by cost, then from, then to.
+func (a *edge) less(b *edge) bool {
 	if a.cost != b.cost {
 		return a.cost < b.cost
 	}
@@ -387,13 +390,49 @@ func (h edgeHeap) Less(i, j int) bool {
 	return a.to < b.to
 }
 
-func (h edgeHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *edgeHeap) push(e edge) {
+	*h = append(*h, e)
+	q := *h
+	j := len(q) - 1
+	for j > 0 {
+		i := (j - 1) / 4 // parent
+		if !e.less(&q[i]) {
+			break
+		}
+		q[j] = q[i]
+		j = i
+	}
+	q[j] = e
+}
 
-func (h *edgeHeap) Push(x any) { *h = append(*h, x.(edge)) }
-
-func (h *edgeHeap) Pop() any {
-	old := *h
-	e := old[len(old)-1]
-	*h = old[:len(old)-1]
-	return e
+func (h *edgeHeap) pop() edge {
+	q := *h
+	top := q[0]
+	n := len(q) - 1
+	e := q[n]
+	*h = q[:n]
+	q = q[:n]
+	i := 0
+	for {
+		c := 4*i + 1
+		if c >= n {
+			break
+		}
+		// The least of up to four children.
+		m := c
+		for k := c + 1; k < min(c+4, n); k++ {
+			if q[k].less(&q[m]) {
+				m = k
+			}
+		}
+		if !q[m].less(&e) {
+			break
+		}
+		q[i] = q[m]
+		i = m
+	}
+	if n > 0 {
+		q[i] = e
+	}
+	return top
 }
