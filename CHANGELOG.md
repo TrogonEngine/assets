@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.0-alpha.4 - 2026-12-14
+
+### Changed
+
+- refactor(bake): return baked objects; callers write the pak ([#9](https://github.com/TrogonEngine/assets/pull/9))
+
+[Full comparison](https://github.com/TrogonEngine/assets/compare/v0.1.0-alpha.3...v0.1.0-alpha.4)
+
 ## v0.1.0-alpha.3 - 2026-12-14
 
 ### Added
