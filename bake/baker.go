@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"sync"
 
 	"github.com/trogonengine/assets/bake/vfs"
+	"github.com/trogonengine/assets/pak"
 	"github.com/trogonengine/core/contracts/assets"
 )
 
@@ -733,6 +735,31 @@ func (b *Baker) Export(ctx context.Context, dir string) error {
 		}
 	}
 	return prunePack(dir, keep)
+}
+
+// WritePak bakes everything and writes every output into one .pak (package
+// pak) on w: the release build's assets, embedded in the binary or beside
+// it. Like [Baker.Export], the pak depends only on the sources, their
+// .meta files and the importers: two clean bakes of one tree, in any two
+// directories, give byte-identical paks (§15.15, M6.11).
+func (b *Baker) WritePak(ctx context.Context, w io.Writer) error {
+	if err := b.BakeAll(ctx); err != nil {
+		return err
+	}
+	var entries []pak.Entry
+	for _, s := range b.allSources() {
+		s.mu.Lock()
+		order := slices.Clone(s.order)
+		s.mu.Unlock()
+		for _, o := range order {
+			data, err := b.object(ctx, s, o.GUID)
+			if err != nil {
+				return fmt.Errorf("%s: %w", s.path, err)
+			}
+			entries = append(entries, pak.Entry{GUID: o.GUID, Data: data})
+		}
+	}
+	return pak.Write(w, entries)
 }
 
 // prunePack removes the files in dir that an earlier or interrupted export

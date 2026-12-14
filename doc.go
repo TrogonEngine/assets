@@ -13,7 +13,9 @@
 // contracts/assets, in a dev build and a release build alike (§11):
 //
 //   - release: [DirSource], a directory of <guid>.g3b files (what
-//     bake.Baker.Export writes), or [MemSource]; the pak reader is M6;
+//     bake.Baker.Export writes), [PakSource] over a .pak (what
+//     bake.Baker.WritePak writes, embedded or beside the binary), or
+//     [MemSource];
 //   - dev: bake.Baker, which bakes sources on first use into its
 //     content-addressed cache and serves the same bytes. It is also a
 //     [ChangeSource], which turns on hot reload.
