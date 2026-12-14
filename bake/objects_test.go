@@ -11,17 +11,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/trogonengine/assets"
-	"github.com/trogonengine/assets/pak"
-	contract "github.com/trogonengine/core/contracts/assets"
 )
 
-// writePak bakes cfg's root into a pak and returns its bytes.
+// writePak bakes cfg's root and returns its outputs in one canonical
+// byte string (GUID, length, data per output), which is what a pak's
+// bytes depend on.
 func writePak(t *testing.T, cfg Config) []byte {
 	t.Helper()
 	if cfg.Importers == nil {
@@ -33,9 +32,15 @@ func writePak(t *testing.T, cfg Config) []byte {
 		t.Fatal(err)
 	}
 	defer b.Close()
-	var buf bytes.Buffer
-	if err := b.WritePak(t.Context(), &buf); err != nil {
+	outs, err := b.Objects(t.Context())
+	if err != nil {
 		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	for _, o := range outs {
+		buf.Write(o.GUID[:])
+		buf.WriteString(strconv.Itoa(len(o.Data)) + "\n")
+		buf.Write(o.Data)
 	}
 	return buf.Bytes()
 }
@@ -45,53 +50,41 @@ func sum(b []byte) string {
 	return hex.EncodeToString(s[:])
 }
 
-// TestPakMatchesExport: the pak holds exactly the exported assets, a
-// PakSource serves the bytes the dev bake serves, and two clean bakes in
-// unrelated directories give the same pak hash (M6.11).
-func TestPakMatchesExport(t *testing.T) {
+// TestObjectsMatchExport: the outputs are exactly the exported assets,
+// and two clean bakes in unrelated directories give the same outputs, so
+// the same pak hash (M6.11; the pak itself is checked in the assets
+// package).
+func TestObjectsMatchExport(t *testing.T) {
 	src := t.TempDir()
 	writePackTree(t, src)
 	var hashes [2]string
-	var paks [2][]byte
 	for i, root := range []string{filepath.Join(t.TempDir(), "one"), filepath.Join(t.TempDir(), "x", "two")} {
 		copyTree(t, src, root)
-		paks[i] = writePak(t, Config{Root: root, CacheDir: filepath.Join(t.TempDir(), "cache")})
-		hashes[i] = sum(paks[i])
+		hashes[i] = sum(writePak(t, Config{Root: root, CacheDir: filepath.Join(t.TempDir(), "cache")}))
 	}
 	if hashes[0] != hashes[1] {
-		t.Fatalf("two clean bakes give paks %s and %s", hashes[0], hashes[1])
+		t.Fatalf("two clean bakes give outputs %s and %s", hashes[0], hashes[1])
 	}
-	dir := t.TempDir()
-	export := exportPack(t, Config{Root: src}, dir)
-	s, err := assets.OpenPakBytes(paks[0], contract.DefaultLimits())
+	export := exportPack(t, Config{Root: src}, t.TempDir())
+	b, err := Open(Config{Root: src, Importers: packImporters(nil), Log: quiet})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Pak().Len() != len(export) {
-		t.Errorf("pak has %d entries, export %d files", s.Pak().Len(), len(export))
-	}
-	for name, data := range export {
-		g, err := contract.ParseGUID(strings.TrimSuffix(name, ".g3b"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := s.Open(t.Context(), g)
-		if err != nil || !bytes.Equal(got, data) {
-			t.Errorf("%s: pak entry differs from the export (%v)", name, err)
-		}
-	}
-	// The same pak through a sidecar file.
-	p := filepath.Join(t.TempDir(), "game.pak")
-	if err := os.WriteFile(p, paks[0], 0o644); err != nil {
-		t.Fatal(err)
-	}
-	fs, err := assets.OpenPakFile(p, contract.DefaultLimits())
+	defer b.Close()
+	outs, err := b.Objects(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer fs.Close()
-	if err := fs.Pak().Verify(); err != nil {
-		t.Error(err)
+	if len(outs) != len(export) {
+		t.Errorf("%d outputs, export %d files", len(outs), len(export))
+	}
+	for i, o := range outs {
+		if i > 0 && bytes.Compare(outs[i-1].GUID[:], o.GUID[:]) >= 0 {
+			t.Fatal("outputs not sorted by GUID")
+		}
+		if data, ok := export[o.GUID.String()+".g3b"]; !ok || !bytes.Equal(data, o.Data) {
+			t.Errorf("%s differs from the export", o.GUID)
+		}
 	}
 }
 
@@ -206,42 +199,6 @@ func TestKilledWriter(t *testing.T) {
 	}
 }
 
-// TestCorruptPakEntry: a damaged entry in a written pak fails its own
-// read with its GUID named; the other entries still load.
-func TestCorruptPakEntry(t *testing.T) {
-	src := t.TempDir()
-	writePackTree(t, src)
-	b := writePak(t, Config{Root: src})
-	p, err := pak.OpenBytes(b, pak.Limits{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	gs := p.GUIDs()
-	victim := gs[len(gs)/2]
-	// Find the victim's offset by searching for its bytes.
-	data, _ := p.Read(victim)
-	at := bytes.Index(b, data)
-	if at < 0 || len(data) == 0 {
-		t.Fatal("victim not found")
-	}
-	b[at+len(data)/2] ^= 0x55
-	p, err = pak.OpenBytes(b, pak.Limits{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.Read(victim); err == nil || !strings.Contains(err.Error(), victim.String()) {
-		t.Errorf("damaged entry: %v", err)
-	}
-	for _, g := range gs {
-		if g == victim {
-			continue
-		}
-		if _, err := p.Read(g); err != nil {
-			t.Errorf("%s: %v", g, err)
-		}
-	}
-}
-
 // TestRebakeOneTexture: after one texture of a project of 96 changes,
 // re-baking and re-writing the pak takes at most 10 s (M6.1 proposal),
 // and imports only that texture.
@@ -266,8 +223,7 @@ func TestRebakeOneTexture(t *testing.T) {
 	}
 	defer b.Close()
 	start := time.Now()
-	var buf bytes.Buffer
-	if err := b.WritePak(t.Context(), &buf); err != nil {
+	if _, err := b.Objects(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	full := time.Since(start)
@@ -277,15 +233,19 @@ func TestRebakeOneTexture(t *testing.T) {
 	if _, err := b.Changed(t.Context(), []string{"tex/t42.png"}); err != nil {
 		t.Fatal(err)
 	}
-	buf.Reset()
-	if err := b.WritePak(t.Context(), &buf); err != nil {
+	outs, err := b.Objects(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
 	again := time.Since(start)
+	size := 0
+	for _, o := range outs {
+		size += len(o.Data)
+	}
 	if got := rec.take(); len(got) != 1 || got[0] != "tex/t42.png" {
 		t.Errorf("re-bake imported %q", got)
 	}
-	t.Logf("full bake and pak %v; one texture changed, re-bake and pak %v (%d bytes)", full, again, buf.Len())
+	t.Logf("full bake %v; one texture changed, re-bake %v (%d bytes of outputs; writing the pak is a copy)", full, again, size)
 	if again > 10*time.Second {
 		t.Errorf("re-bake took %v, over 10 s", again)
 	}
