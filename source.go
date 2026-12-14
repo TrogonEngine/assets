@@ -9,14 +9,15 @@ import (
 	"sync"
 
 	"github.com/trogonengine/assets/bake/vfs"
+	"github.com/trogonengine/assets/pak"
 	"github.com/trogonengine/core/contracts/assets"
 )
 
 // Source supplies baked asset bytes by GUID: the one runtime loader reads
-// every asset through it (§11). A release build reads a directory of baked
-// files (later, a .pak); a dev build reads through the bake cache, baking
-// in-process on demand (plugins/assets/bake), so dev and release load the
-// same formats with the same code.
+// every asset through it (§11). A release build reads a .pak
+// ([PakSource]) or a directory of baked files; a dev build reads through
+// the bake cache, baking in-process on demand (plugins/assets/bake), so
+// dev and release load the same formats with the same code.
 //
 // Open is called from loader tasks, concurrently, and must honour ctx. It
 // returns an error wrapping [assets.ErrNotFound] for an unknown GUID. The
@@ -40,9 +41,9 @@ type ChangeSource interface {
 }
 
 // DirSource reads baked files named "<guid>.g3b" from one directory,
-// confined to it with [os.Root]. It is the release loader until the .pak
-// arrives (M6). Its lookups are exact-case on every OS (vfs.FS): a file
-// named with the GUID in upper case is not found on Windows or macOS
+// confined to it with [os.Root], for tools and tests; release builds read
+// a .pak ([PakSource]). Its lookups are exact-case on every OS (vfs.FS): a
+// file named with the GUID in upper case is not found on Windows or macOS
 // either, as it would not be on Linux or in the pak.
 type DirSource struct {
 	root *os.Root
@@ -121,4 +122,70 @@ func (s *MemSource) Open(ctx context.Context, g assets.GUID) ([]byte, error) {
 		return nil, assets.NotFound(g)
 	}
 	return b, nil
+}
+
+// PakSource reads baked assets from a .pak (package pak): the release
+// loader. Entries are read on demand, never the whole pak at start
+// (§15.16), and each read is checked against the entry's checksum and
+// the limits table before it allocates.
+type PakSource struct {
+	p     *pak.Reader
+	lim   assets.Limits
+	close func() error
+}
+
+// OpenPakBytes opens a pak held in memory, such as one embedded in the
+// binary with //go:embed.
+func OpenPakBytes(b []byte, lim assets.Limits) (*PakSource, error) {
+	p, err := pak.OpenBytes(b, pakLimits(lim))
+	if err != nil {
+		return nil, err
+	}
+	return &PakSource{p: p, lim: lim}, nil
+}
+
+// OpenPakFile opens the pak file at path, a sidecar next to the binary.
+func OpenPakFile(path string, lim assets.Limits) (*PakSource, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	p, err := pak.Open(f, st.Size(), pakLimits(lim))
+	if err != nil {
+		f.Close()
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &PakSource{p: p, lim: lim, close: f.Close}, nil
+}
+
+func pakLimits(lim assets.Limits) pak.Limits {
+	l := pak.DefaultLimits()
+	if lim.MaxFileBytes > 0 {
+		l.MaxEntryBytes = lim.MaxFileBytes
+	}
+	return l
+}
+
+// Pak returns the reader behind the source.
+func (s *PakSource) Pak() *pak.Reader { return s.p }
+
+// Open implements [Source].
+func (s *PakSource) Open(ctx context.Context, g assets.GUID) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.p.Read(g)
+}
+
+// Close closes the pak file, if the source opened one.
+func (s *PakSource) Close() error {
+	if s.close == nil {
+		return nil
+	}
+	return s.close()
 }
