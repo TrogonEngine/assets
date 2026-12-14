@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -53,6 +54,7 @@ type source struct {
 
 	mu       sync.Mutex // held while baking
 	current  bool       // baked since the last change
+	reimport bool       // a cached object was damaged: skip the manifest once
 	outputs  map[assets.GUID]string
 	order    []manifestOutput // outputs in emit order
 	deps     []string
@@ -353,15 +355,18 @@ func (b *Baker) bake(ctx context.Context, s *source) (cached bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	key, err := bakeKey(s.imp, s.guid, s.meta.Settings, src)
+	key, err := bakeKey(s.imp, s.guid, s.path, s.meta.Settings, src)
 	if err != nil {
 		return false, err
 	}
-	m, err := b.cache.readManifest(key)
-	if err == nil && b.manifestValid(m) {
-		b.index(s, m)
-		return true, nil
+	if !s.reimport {
+		m, err := b.cache.readManifest(key)
+		if err == nil && b.manifestValid(s, m) {
+			b.index(s, m)
+			return true, nil
+		}
 	}
+	s.reimport = false
 
 	in := NewImportContext(s.path, s.guid, src, s.meta.Settings, b.cfg.Limits, b.readFile)
 	in.source = b.sourcePath
@@ -371,7 +376,7 @@ func (b *Baker) bake(ctx context.Context, s *source) (cached bool, err error) {
 		b.indexDeps(s, in.deps)
 		return false, fmt.Errorf("bake %s: %w", s.path, err)
 	}
-	m = &manifest{SchemaVersion: ManifestSchemaVersion, Source: s.path, Importer: s.imp.Name(), Version: s.imp.Version(), Warnings: in.warnings}
+	m := &manifest{SchemaVersion: ManifestSchemaVersion, Source: s.path, Importer: s.imp.Name(), Version: s.imp.Version(), Warnings: in.warnings}
 	seen := map[assets.GUID]bool{}
 	for _, o := range in.outputs {
 		if seen[o.GUID] {
@@ -406,9 +411,24 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-// manifestValid reports whether every dependency still has its recorded
-// hash and every object is present.
-func (b *Baker) manifestValid(m *manifest) bool {
+// manifestValid reports whether m is a bake of s by its current importer
+// whose dependencies all still have their recorded hashes and whose
+// objects are all present. A damaged manifest fails these checks and the
+// source is imported again: its outputs must have the GUIDs Emit derives
+// and name well-formed objects. Object bytes are checked when read.
+func (b *Baker) manifestValid(s *source, m *manifest) bool {
+	if m.Source != s.path || m.Importer != s.imp.Name() || m.Version != s.imp.Version() {
+		return false
+	}
+	for _, o := range m.Outputs {
+		want := s.guid
+		if o.Name != "" {
+			want = assets.DeriveGUID(s.guid, o.Kind, o.Name)
+		}
+		if o.GUID != want || !validSum(o.Object) {
+			return false
+		}
+	}
 	for _, d := range m.Deps {
 		data, err := b.readFile(d.Path)
 		if err != nil {
@@ -504,16 +524,32 @@ func (b *Baker) Open(ctx context.Context, g assets.GUID) ([]byte, error) {
 			return nil, assets.NotFound(g)
 		}
 	}
-	if _, err := b.ensure(ctx, s); err != nil {
-		return nil, err
+	return b.object(ctx, s, g)
+}
+
+// object returns the baked bytes of s's output g, baking s first if needed.
+// A cached object that is missing or does not match its hash (a damaged
+// cache) is imported again, once, which rewrites it.
+func (b *Baker) object(ctx context.Context, s *source, g assets.GUID) ([]byte, error) {
+	for retried := false; ; retried = true {
+		if _, err := b.ensure(ctx, s); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		sum, ok := s.outputs[g]
+		s.mu.Unlock()
+		if !ok {
+			return nil, assets.NotFound(g)
+		}
+		data, err := b.cache.readObject(sum)
+		if err == nil || retried || !(isNotExist(err) || errors.Is(err, assets.ErrCorrupt)) {
+			return data, err
+		}
+		b.log.Warn("bake: cached object damaged, importing again", "path", s.path, "err", err)
+		s.mu.Lock()
+		s.current, s.reimport = false, true
+		s.mu.Unlock()
 	}
-	s.mu.Lock()
-	sum, ok := s.outputs[g]
-	s.mu.Unlock()
-	if !ok {
-		return nil, assets.NotFound(g)
-	}
-	return b.cache.readObject(sum)
 }
 
 func (b *Baker) owner(g assets.GUID) *source {
@@ -544,7 +580,7 @@ func (b *Baker) Changed(ctx context.Context, paths []string) ([]assets.GUID, err
 			return
 		}
 		s.mu.Lock()
-		affected[s.path] = before{s, maps(s.outputs), s.err != nil}
+		affected[s.path] = before{s, maps.Clone(s.outputs), s.err != nil}
 		s.current = false
 		s.mu.Unlock()
 	}
@@ -610,7 +646,7 @@ func (b *Baker) Changed(ctx context.Context, paths []string) ([]assets.GUID, err
 		bf := affected[p]
 		_, err := b.ensure(ctx, bf.s)
 		bf.s.mu.Lock()
-		after := maps(bf.s.outputs)
+		after := maps.Clone(bf.s.outputs)
 		bf.s.mu.Unlock()
 		if err != nil {
 			errs = append(errs, err)
@@ -644,34 +680,81 @@ func (b *Baker) Changed(ctx context.Context, paths []string) ([]assets.GUID, err
 	return out, errors.Join(errs...)
 }
 
-func maps(m map[assets.GUID]string) map[assets.GUID]string {
-	out := make(map[assets.GUID]string, len(m))
-	for k, v := range m {
-		out[k] = v
+// Dependants returns the sources, sorted, that a change to the file at
+// asset-root path p re-bakes: the source at p or whose .meta p is, and
+// every source whose last bake read p (an include, an external image, a
+// source it references or that source's .meta). It is the dependency
+// graph [Baker.Changed] follows; sources not baked yet have no edges.
+func (b *Baker) Dependants(p string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	set := map[string]bool{}
+	if _, ok := b.sources[strings.TrimSuffix(p, MetaExt)]; ok {
+		set[strings.TrimSuffix(p, MetaExt)] = true
 	}
-	return out
+	for sp := range b.dependents[p] {
+		if _, ok := b.sources[sp]; ok {
+			set[sp] = true
+		}
+	}
+	return sortedKeys(set)
 }
 
 // Export bakes everything and writes each output as "<guid>.g3b" into dir,
 // the layout the plugin's DirSource reads: a release build's assets until
-// the .pak arrives (M6).
+// the .pak arrives (M6). The pack depends only on the sources, their
+// .meta files and the importers, not on where the root, cache or dir are,
+// nor on what the cache held: a damaged object is imported again. Export
+// leaves dir holding exactly this pack: it removes "<guid>.g3b" files of
+// assets no longer baked and the temporary files of an interrupted
+// export, and leaves every other file alone.
 func (b *Baker) Export(ctx context.Context, dir string) error {
 	if err := b.BakeAll(ctx); err != nil {
 		return err
 	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	keep := map[string]bool{}
 	for _, s := range b.allSources() {
 		s.mu.Lock()
-		outs := maps(s.outputs)
+		order := slices.Clone(s.order)
 		s.mu.Unlock()
-		for g, sum := range outs {
-			data, err := b.cache.readObject(sum)
+		for _, o := range order {
+			data, err := b.object(ctx, s, o.GUID)
 			if err != nil {
-				return err
+				return fmt.Errorf("%s: %w", s.path, err)
 			}
-			if err := writeFileAtomic(filepath.Join(dir, g.String()+".g3b"), data); err != nil {
+			name := o.GUID.String() + ".g3b"
+			keep[name] = true
+			if err := writeFileAtomic(filepath.Join(dir, name), data); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	return prunePack(dir, keep)
+}
+
+// prunePack removes the files in dir that an earlier or interrupted export
+// left and that are not in keep: "<guid>.g3b" files and writeFileAtomic's
+// temporary files. Other files are not the exporter's and stay.
+func prunePack(dir string, keep map[string]bool) error {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range ents {
+		n := e.Name()
+		if keep[n] || !e.Type().IsRegular() {
+			continue
+		}
+		_, perr := assets.ParseGUID(strings.TrimSuffix(n, ".g3b"))
+		if strings.HasPrefix(n, tmpPrefix) || (strings.HasSuffix(n, ".g3b") && perr == nil) {
+			if err := os.Remove(filepath.Join(dir, n)); err != nil && !isNotExist(err) {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
