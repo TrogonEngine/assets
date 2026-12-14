@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -787,7 +788,7 @@ func (im *gltfImport) material(m *gltf.Material) (*assets.Material, error) {
 	if err := im.bind(&out, assets.SlotEmissive, m.EmissiveTexture, texSRGB); err != nil {
 		return nil, err
 	}
-	for name := range m.Extensions {
+	for _, name := range slices.Sorted(maps.Keys(m.Extensions)) {
 		if name != "KHR_materials_emissive_strength" {
 			im.warn("material %q: extension %s ignored", m.Name, name)
 		}
@@ -813,7 +814,7 @@ func (im *gltfImport) bind(m *assets.Material, slot assets.TextureSlot, ti *gltf
 		return corrupt("%s uses texture %d of %d", slot, ti.Index, len(im.doc.Textures))
 	}
 	if len(ti.Extensions) > 0 {
-		for name := range ti.Extensions {
+		for _, name := range slices.Sorted(maps.Keys(ti.Extensions)) {
 			im.warn("material %q %s: extension %s ignored", m.Name, slot, name)
 		}
 	}

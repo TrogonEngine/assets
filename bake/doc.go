@@ -48,19 +48,29 @@
 // # Cache
 //
 // A bake is keyed by SHA-256 of the importer's name and version, the
-// source GUID, its canonical settings and its bytes. The manifest of a key
-// lists the outputs (GUID, kind, name, object hash) and every dependency
-// with its hash; a manifest is used only while all its dependencies still
-// hash the same, so editing an #include re-bakes the shaders that read
-// it. Objects are stored by content hash and written atomically (temp
-// file, sync, rename), so a crash never leaves a torn object:
+// source GUID and path, its canonical settings and its bytes. The
+// manifest of a key lists the outputs (GUID, kind, name, object hash) and
+// every dependency with its hash; a manifest is used only while all its
+// dependencies still hash the same, so editing an #include re-bakes the
+// shaders that read it ([Baker.Dependants] lists what a change re-bakes).
+// Objects are stored by content hash and written atomically (temp file,
+// sync, rename), so a crash never leaves a torn object:
 //
 //	<cache>/objects/<aa>/<sha256>.g3b
 //	<cache>/manifests/<key>.json
 //
+// The cache is never trusted over the sources. Bakers may share it, in
+// one process or several. A manifest that does not parse, names another
+// importer or path, or lists outputs whose GUIDs the source does not
+// derive is ignored and the source imported again; an object is checked
+// against its hash when read, and a damaged or missing one is imported
+// again and rewritten.
+//
 // Importers are deterministic (rule W9): integer-only texture code,
 // explicitly rounded geometry math, canonical floats. Baking the same
-// root twice gives byte-identical objects (TestDoubleBakeIsByteIdentical).
+// sources in two roots, wherever they are, with clean or damaged caches,
+// gives byte-identical packs ([Baker.Export]; TestPackIsPathIndependent,
+// TestPackRecoversFromDamagedCache).
 //
 // # Serving and hot reload
 //

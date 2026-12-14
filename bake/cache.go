@@ -22,7 +22,9 @@ import (
 //	<dir>/manifests/<key>.json        one per bake key: outputs and dependencies
 //
 // The bake key hashes the importer's name and version, the source GUID,
-// its canonical settings and its bytes (§11: an importer change re-bakes).
+// its path under the root (importers name outputs and resolve includes by
+// it), its canonical settings and its bytes (§11: an importer change
+// re-bakes).
 // A manifest also lists every file the import read with its hash; it is
 // used only while they all still match (§15.15: hash the full dependency
 // graph).
@@ -53,10 +55,12 @@ type manifestDep struct {
 	SHA256 string `json:"sha256"`
 }
 
-func bakeKey(imp Importer, g assets.GUID, settings jsontext.Value, src []byte) (string, error) {
+func bakeKey(imp Importer, g assets.GUID, p string, settings jsontext.Value, src []byte) (string, error) {
 	h := sha256.New()
 	fmt.Fprintf(h, "god3.bake.v1\x00%s\x00%d\x00", imp.Name(), imp.Version())
 	h.Write(g[:])
+	h.Write([]byte(p))
+	h.Write([]byte{0})
 	if len(settings) > 0 {
 		v := settings.Clone()
 		if err := v.Canonicalize(); err != nil {
@@ -73,16 +77,42 @@ func (c *cache) objectPath(sum string) string {
 	return filepath.Join(c.dir, "objects", sum[:2], sum+".g3b")
 }
 
-func (c *cache) readObject(sum string) ([]byte, error) { return os.ReadFile(c.objectPath(sum)) }
+// validSum reports whether sum is a lower-case hex SHA-256, the only
+// object names a manifest may hold.
+func validSum(sum string) bool {
+	if len(sum) != 2*sha256.Size {
+		return false
+	}
+	for _, c := range []byte(sum) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
 
+// readObject reads the object sum and checks its bytes against the name:
+// a damaged object is an assets.ErrCorrupt error, never served.
+func (c *cache) readObject(sum string) ([]byte, error) {
+	data, err := os.ReadFile(c.objectPath(sum))
+	if err != nil {
+		return nil, err
+	}
+	if s := sha256.Sum256(data); hex.EncodeToString(s[:]) != sum {
+		return nil, fmt.Errorf("%w: cached object %s does not match its hash", assets.ErrCorrupt, sum)
+	}
+	return data, nil
+}
+
+// writeObject stores data under its hash. An object already there is kept
+// only if it is intact: a damaged one is replaced.
 func (c *cache) writeObject(data []byte) (string, error) {
 	s := sha256.Sum256(data)
 	sum := hex.EncodeToString(s[:])
-	p := c.objectPath(sum)
-	if _, err := os.Stat(p); err == nil {
+	if _, err := c.readObject(sum); err == nil {
 		return sum, nil // content-addressed: already there
 	}
-	return sum, writeFileAtomic(p, data)
+	return sum, writeFileAtomic(c.objectPath(sum), data)
 }
 
 func (c *cache) manifestPath(key string) string {
@@ -109,6 +139,9 @@ func (c *cache) writeManifest(key string, m *manifest) error {
 	return writeFileAtomic(c.manifestPath(key), append(b, '\n'))
 }
 
+// tmpPrefix starts the names of writeFileAtomic's temporary files.
+const tmpPrefix = ".tmp-"
+
 // writeFileAtomic writes data to p through a temporary file in the same
 // directory: write, sync, rename (retried, for an antivirus holding the
 // target), then sync the directory (rule W6, §15.15). A crash leaves
@@ -118,7 +151,7 @@ func writeFileAtomic(p string, data []byte) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".tmp-*")
+	f, err := os.CreateTemp(dir, tmpPrefix+"*")
 	if err != nil {
 		return err
 	}
