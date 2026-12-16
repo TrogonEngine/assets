@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.1.0-alpha.5 - 2026-12-16
+
+### Added
+
+- feat(link): use Blender, paint, vector and audio files directly ([#14](https://github.com/TrogonEngine/assets/pull/14))
+- feat(bake): morph targets and weight animations from glTF ([#11](https://github.com/TrogonEngine/assets/pull/11))
+
+### Changed
+
+- docs: verify a bake and load round trip ([#16](https://github.com/TrogonEngine/assets/pull/16))
+
+[Full comparison](https://github.com/TrogonEngine/assets/compare/v0.1.0-alpha.4...v0.1.0-alpha.5)
+
 ## v0.1.0-alpha.4 - 2026-12-14
 
 ### Changed
