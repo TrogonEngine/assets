@@ -14,13 +14,14 @@ Needs Go 1.27 or later.
 
 ## Bake a folder and load from it
 
+Place a PNG at `assets/crate.png` and run this program from the directory containing the `assets` folder. It bakes the folder, starts the registry and prints the texture's GUID.
+
 ```go
 package main
 
 import (
 	"context"
 	"fmt"
-	"log"
 
 	"github.com/trogonengine/assets"
 	"github.com/trogonengine/assets/bake"
@@ -30,34 +31,67 @@ import (
 func main() {
 	baker, err := bake.Open(bake.Config{Root: "assets"})
 	if err != nil {
-		log.Fatal(err)
+		panic(err)
 	}
 	defer baker.Close()
+	if problems := baker.Problems(); len(problems) != 0 {
+		panic(problems[0])
+	}
 	if err := baker.BakeAll(context.Background()); err != nil {
-		log.Fatal(err)
+		panic(err)
+	}
+	id, ok := baker.GUIDOf("crate.png")
+	if !ok {
+		panic("crate.png missing from scan")
 	}
 
-	app := core.NewApp(assets.NewPlugin(assets.Config{Source: baker, Watch: true}))
+	plugin := assets.NewPlugin(assets.Config{Source: baker, Watch: true})
+	app := core.NewApp(plugin)
 	if err := app.Start(); err != nil {
-		log.Fatal(err)
+		panic(err)
 	}
 	defer app.Shutdown()
-	fmt.Println(baker.GUIDOf("crate.png"))
+	fmt.Println(id)
 }
 ```
 
-Baking writes a `.meta` file beside each source. It holds the asset's ID, so commit it and move it together with the source. A release build uses `assets.OpenPakFile` or `assets.OpenDirSource` instead and does not link the importers.
+[`bake.Open`](bake/baker.go) scans the folder and creates missing `.meta` files beside recognised sources. Commit each sidecar and move it with its source to preserve the GUID. When copying a source, give the copy its own ID. Pass `GUIDOf` a path relative to the asset root with the exact case and forward slashes.
+
+Check `Baker.Problems()` even when opening succeeds. It reports problems such as duplicate GUIDs, orphaned sidecars and conflicting names. For a read-only check, use [`bake.Check`](bake/paths.go).
+
+## Load during play
+
+1. After startup, call `plugin.Registry()` and create a scope with `NewScope`. Call `Request` with the scope, GUID and asset kind. It returns a handle immediately.
+2. Keep driving frames. The [apply system](plugin.go) installs finished loads during `PreUpdate`. Check `Status` for readiness or failure. Waiting in a loop on the frame thread prevents that work from running.
+3. Keep the handle across [hot reloads](hotreload_test.go). A failed reload preserves the last good data. Call `ReleaseScope` when leaving a level. [Other scopes](registry_test.go) can keep shared assets alive.
+
+## Load a release build
+
+Choose a [source](source.go) for `assets.Config.Source`, leave watching off and keep the source open until the app shuts down. Pass `DefaultLimits()` from `github.com/trogonengine/core/contracts/assets` for standard size limits. The runtime can read these formats without linking the importers.
+
+| Baked output | How to load it |
+| --- | --- |
+| Directory of `<guid>.g3b` files from `Baker.Export` | `assets.OpenDirSource`. Give each export a dedicated directory because later exports remove obsolete baked files. |
+| A `.pak` beside the binary | `assets.OpenPakFile`. The [pak test](pakbake_test.go) converts `Baker.Objects` to entries for `pak.Write`. |
+| An embedded `.pak` | `assets.OpenPakBytes` |
+
+Run the [shader example](example_test.go) from this repository. It creates a temporary WGSL file, exports it and checks that the baker and directory source return identical bytes for its GUID.
+
+```sh
+GOWORK=off CGO_ENABLED=0 go test -run '^ExampleOpenDirSource$' -v .
+```
 
 ## What it imports
 
 | Source | Result |
 | --- | --- |
-| `.png`, `.jpg` | Textures with mips, block-compressed |
-| `.psd`, `.psb`, `.kra`, `.ora`, `.aseprite` | The same, from the picture with all visible layers. Neither Photoshop, Krita nor Aseprite is needed. Animation frames lie side by side |
+| `.png`, `.jpg`, `.jpeg` | Textures with mips and block compression where supported |
+| `.psd`, `.psb`, `.kra`, `.ora`, `.aseprite`, `.ase` | The same, from the picture with all visible layers. Neither Photoshop, Krita nor Aseprite is needed. Aseprite animation frames lie side by side |
 | `.glb`, `.gltf` | Models, meshes, materials, skins, animations and morph targets |
 | `.material` | Materials, from JSON |
 | `.wgsl` | Shaders, with `#include` |
-| `.wav` | Sound clips with optional loop points |
+| `.wav`, `.ogg` | Resident PCM clips or streaming Ogg Vorbis, with optional loop points in source frames and an exclusive end |
+| `.hdr` | A prefiltered sky from a Radiance environment map |
 
 To write a release `.pak`, prefilter a sky or check loudness from the command line, use the SDK's [assetbake](https://github.com/TrogonEngine/trogon/tree/main/cmd/assetbake).
 
@@ -111,6 +145,8 @@ change positions, normals and tangents, and use sparse accessors. A mesh stores
 only the vertices that move, as 16-bit steps of the largest delta: each
 component is within 1/65534 of that delta. LODs and meshlets stay as they are
 for the base shape. [Format](https://github.com/TrogonEngine/core/blob/main/contracts/assets/morph.go).
+
+By default, a mesh with a single submesh and at least 2,048 triangles gets meshlets and a level-of-detail chain. Set `"no_lod": true` in the source's `.meta` settings to disable both. See the [LOD test](bake/gltf_lod_test.go) and the [morph tests](bake/morph_test.go).
 
 ## Test
 

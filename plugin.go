@@ -16,9 +16,9 @@ const SystemApply = "assets.apply"
 
 // Config configures the [Plugin].
 type Config struct {
-	// Source supplies baked bytes: a [DirSource] or [MemSource] in a
-	// release build, the bake library's dev source in a dev build.
-	// Required.
+	// Source supplies baked bytes. Use [PakSource], [DirSource] or
+	// [MemSource] in a release build and the baker in development.
+	// The caller must keep the source open until shutdown. Required.
 	Source Source
 	// Registry tunes the registry; its Source field is ignored.
 	Registry RegistryConfig

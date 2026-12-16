@@ -2,20 +2,20 @@
 // streams baked assets in by GUID, the VRAM account, and the file watcher
 // behind hot reload. It provides [assets.CapAssets] and stores the
 // [assets.Registry] and [assets.VRAM] resources. The formats are in
-// contracts/assets; the bake library (importers, .meta files, the bake
-// cache, the glTF importer) is plugins/assets/bake, and the texture
-// block-compression codec is plugins/assets/bake/bc. A release build
-// links bc (to decompress where BC sampling is missing) but not bake.
+// github.com/trogonengine/core/contracts/assets. The importers, .meta
+// files and bake cache live in github.com/trogonengine/assets/bake. Its
+// bc subpackage lets release builds decompress textures on devices that
+// lack BC sampling. The importers stay out of the binary.
 //
 // # One runtime loader
 //
 // The registry reads baked bytes from a [Source] and decodes them with
 // contracts/assets, in a dev build and a release build alike (§11):
 //
-//   - release: [DirSource], a directory of <guid>.g3b files (what
-//     bake.Baker.Export writes), [PakSource] over a .pak (what
-//     bake.Baker.WritePak writes, embedded or beside the binary), or
-//     [MemSource];
+//   - release: [DirSource] for the <guid>.g3b files from bake.Baker.Export,
+//     [PakSource] for a .pak written with pak.Write ([OpenPakFile] for a
+//     file or [OpenPakBytes] for embedded bytes), or [MemSource] for
+//     individual assets held in memory.
 //   - dev: bake.Baker, which bakes sources on first use into its
 //     content-addressed cache and serves the same bytes. It is also a
 //     [ChangeSource], which turns on hot reload.
@@ -62,17 +62,14 @@
 // the new ones land (EventReloaded, with a new Revision), and a failed
 // reload (EventReloadFailed) keeps them. The renderer and the world
 // plugin subscribe to these events to rebuild pipelines and scenes.
-// TestHotReloadLatencyEvents measures save-to-event latency in a 60 Hz
-// loop, about 50 ms with file events and 100 ms polling, against the
-// M2 gate of 200 ms; cmd/internal/integration's TestSceneReloadLatency*
-// measure a scene and a prefab edit up to the rebuilt world, with the
-// world plugin's scene importer, about 70 to 130 ms.
+// TestHotReloadLatencyEvents and TestHotReloadLatencyPolling measure
+// save-to-event latency with file events and polling.
 //
 // # VRAM
 //
-// [VRAMAccount] implements [assets.VRAM]: the renderer's GPU memory is
-// reported into it by category (plugins/scenerender reports the change once
-// a frame), and the account tracks use, peak and a budget. When a texture would not fit the headroom, the loader drops its
+// [VRAMAccount] implements [assets.VRAM]. The renderer reports GPU memory
+// by category, and the account tracks use, peak and a budget. When a
+// texture would not fit the headroom, the loader drops its
 // largest mips (down to RegistryConfig.MinMipEdge) before it is uploaded,
 // and counts the drop; the stats are a JSON struct for the debug tools.
 // RegistryConfig.DecompressTextures decodes block-compressed textures to
