@@ -2,7 +2,7 @@
 
 Import source files, bake them and load them by a stable ID. In development, a saved file reloads in the running game.
 
-[Guide](https://trogonengine.github.io/guide/#assets) · [All modules](https://trogonengine.github.io/#modules) · [Changelog](CHANGELOG.md)
+[Documentation](https://trogonengine.github.io/docs/assets/) · [All modules](https://trogonengine.github.io/docs/#modules) · [Changelog](CHANGELOG.md)
 
 ## Install
 
