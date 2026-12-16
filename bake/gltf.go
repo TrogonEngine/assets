@@ -13,6 +13,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/qmuntal/gltf"
@@ -55,7 +56,7 @@ type GLTFImporter struct{}
 func (GLTFImporter) Name() string { return "gltf" }
 
 // Version implements [Importer]. Bump it whenever the output changes.
-func (GLTFImporter) Version() int { return 4 }
+func (GLTFImporter) Version() int { return 5 }
 
 // Extensions implements [Importer].
 func (GLTFImporter) Extensions() []string { return []string{".glb", ".gltf"} }
@@ -156,6 +157,41 @@ type gltfImport struct {
 	vertices   int  // vertices read so far, in all primitives
 	indices    int  // indices read so far
 	warned     map[string]bool
+	// The part of each mesh's, material's and image's sub-asset name after
+	// the kind; see ids.
+	meshID, materialID, imageID []string
+}
+
+// IDExtra is the glTF extras key that names a mesh, material or image for
+// good. Its sub-asset is then "mesh/id/<id>" and not "mesh/<i>", so scenes
+// keep their references when the authoring tool reorders or renames things.
+const IDExtra = "trogon_id"
+
+// ids returns the name of each of n elements of one kind: "id/<id>" where
+// its extras hold an [IDExtra] of 1 to 64 letters, digits, '-' and '_', and
+// its index elsewhere.
+func (im *gltfImport) ids(kind string, n int, extras func(int) any) []string {
+	out, used := make([]string, n), map[string]int{}
+	for i := range out {
+		out[i] = strconv.Itoa(i)
+		x, _ := extras(i).(map[string]any)
+		v, ok := x[IDExtra]
+		if !ok {
+			continue
+		}
+		id, _ := v.(string)
+		if id == "" || len(id) > 64 || strings.Trim(id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != "" {
+			im.warn("%s %d: %s %q is not 1 to 64 letters, digits, '-' or '_'; ignored", kind, i, IDExtra, fmt.Sprint(v))
+			continue
+		}
+		if j, dup := used[id]; dup {
+			im.warn("%s %d: %s %q is also that of %s %d; ignored", kind, i, IDExtra, id, kind, j)
+			continue
+		}
+		used[id] = i
+		out[i] = "id/" + id
+	}
+	return out
 }
 
 func (im *gltfImport) warn(format string, args ...any) {
@@ -337,6 +373,14 @@ func (im *gltfImport) checkView(v, off, count, elem int) error {
 }
 
 func (im *gltfImport) run() error {
+	im.meshID = im.ids("mesh", len(im.doc.Meshes), func(i int) any { return im.doc.Meshes[i].Extras })
+	im.materialID = im.ids("material", len(im.doc.Materials), func(i int) any { return im.doc.Materials[i].Extras })
+	im.imageID = im.ids("image", len(im.doc.Images), func(i int) any {
+		if im.doc.Images[i] == nil {
+			return nil // an error only if something uses it
+		}
+		return im.doc.Images[i].Extras
+	})
 	im.influences = make(map[int][]assets.Influence)
 	im.radii = make(map[assets.GUID]float64)
 	im.morphs = make(map[int]morphInfo)
@@ -351,7 +395,7 @@ func (im *gltfImport) run() error {
 			return err
 		}
 		if mesh != nil {
-			meshes[i] = im.in.Emit(fmt.Sprintf("mesh/%d", i), mesh)
+			meshes[i] = im.in.Emit("mesh/"+im.meshID[i], mesh)
 			im.radii[meshes[i]] = meshRadius(mesh.Bounds)
 			im.reach[meshes[i]] = im.morphs[i].reach
 		}
@@ -361,7 +405,7 @@ func (im *gltfImport) run() error {
 		if err != nil {
 			return fmt.Errorf("material %d: %w", i, err)
 		}
-		im.in.Emit(fmt.Sprintf("material/%d", i), mat)
+		im.in.Emit("material/"+im.materialID[i], mat)
 	}
 	if im.defMat {
 		m := assets.DefaultMaterial()
@@ -393,7 +437,7 @@ func (im *gltfImport) materialGUID(p *gltf.Primitive) assets.GUID {
 		im.defMat = true
 		return im.in.GUIDOf(assets.KindMaterial, "material/default")
 	}
-	return im.in.GUIDOf(assets.KindMaterial, fmt.Sprintf("material/%d", *p.Material))
+	return im.in.GUIDOf(assets.KindMaterial, "material/"+im.materialID[*p.Material])
 }
 
 type vertex struct {
@@ -842,7 +886,7 @@ func (im *gltfImport) bind(m *assets.Material, slot assets.TextureSlot, ti *gltf
 		im.texSeen[k] = true
 		im.textures = append(im.textures, k)
 	}
-	ref := assets.TextureRef{Texture: im.in.GUIDOf(assets.KindTexture, k.name())}
+	ref := assets.TextureRef{Texture: im.in.GUIDOf(assets.KindTexture, im.imageName(k))}
 	if tex.Sampler != nil {
 		ref.Sampler = gltfSampler(im.doc.Samplers[*tex.Sampler])
 	}
@@ -850,7 +894,9 @@ func (im *gltfImport) bind(m *assets.Material, slot assets.TextureSlot, ti *gltf
 	return nil
 }
 
-func (k texKey) name() string { return fmt.Sprintf("image/%d/%s", k.image, k.class) }
+func (im *gltfImport) imageName(k texKey) string {
+	return fmt.Sprintf("image/%s/%s", im.imageID[k.image], k.class)
+}
 
 func gltfSampler(s *gltf.Sampler) assets.Sampler {
 	var out assets.Sampler
@@ -899,14 +945,14 @@ func (im *gltfImport) texture(k texKey) error {
 			s.Compression = "auto" // BC5 holds normals better than either
 		}
 	}
-	t, warns, err := BakeTexture(cmp.Or(img.Name, k.name()), rgba, w, h, s, im.lim)
+	t, warns, err := BakeTexture(cmp.Or(img.Name, im.imageName(k)), rgba, w, h, s, im.lim)
 	for _, m := range warns {
 		im.warn("image %d: %s", k.image, m)
 	}
 	if err != nil {
 		return fmt.Errorf("image %d: %w", k.image, err)
 	}
-	im.in.Emit(k.name(), t)
+	im.in.Emit(im.imageName(k), t)
 	return nil
 }
 

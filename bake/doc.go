@@ -21,6 +21,8 @@
 // [DefaultImporters] are:
 //
 //	texture   .png .jpg .jpeg  -> Texture: mips averaged in linear light
+//	          .psd .psb .kra
+//	          .ora .aseprite .ase
 //	                              for sRGB, BC7 / BC5 (normal maps) by
 //	                              default (decision 0003 option A)
 //	wgsl      .wgsl            -> Shader: #include expanded once per
@@ -99,6 +101,11 @@
 //	                     srgb (base colour, emissive; BC7 sRGB),
 //	                     linear (metallic-roughness, occlusion; BC7) or
 //	                     normal (normal map; BC5 with Z reconstructed)
+//
+// Where a mesh, material or image has a "trogon_id" in its extras
+// ([IDExtra]), that takes the place of its index: "mesh/id/<id>". The
+// Blender add-on of package link writes one for everything it exports, so
+// references survive objects being added, removed, renamed and reordered.
 //
 // An image used both as colour and as data is baked once per use. Images
 // whose edges are not multiples of four are stored uncompressed (RGBA8),
