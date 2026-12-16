@@ -110,9 +110,9 @@
 // What the importer bakes, converts, drops with a warning or fails on is
 // published in docs/guides/gltf-support.md (edge case §15.15: convert what
 // can be converted, fail loudly on the rest). In short: triangles, the
-// standard attributes, metallic-roughness materials and the default
-// scene's node tree bake; strips and fans convert to lists; animations,
-// skins, morph targets, cameras, TEXCOORD_1, COLOR_0, other scenes and
+// standard attributes, metallic-roughness materials, skins, morph targets,
+// animations and the default scene's node tree bake; strips and fans convert
+// to lists; cameras, TEXCOORD_1, COLOR_0, other scenes and
 // unsupported optional extensions are dropped with a warning; external
 // URIs and unsupported required extensions fail. TestGLTFSupportMatrix
 // asserts every warning and failure the matrix promises; change the two
@@ -121,6 +121,16 @@
 // Mesh LOD is not generated: decision 0018 is open and its recommendation
 // (option B) leaves LOD out of Stage A; the mesh format reserves a LOD
 // count for it.
+//
+// # glTF morph targets
+//
+// A mesh's targets bake with its vertices ([assets.MorphTarget]): POSITION,
+// NORMAL and, where the mesh has authored tangents, TANGENT, dense or
+// sparse. They take the names in the mesh's extras.targetNames, or
+// "target/<i>" with a warning. The model's nodes carry the names and the
+// weights at rest, and its animations a track per target of every weights
+// channel. LODs and meshlets are built from the base shape; they share its
+// vertices, so the targets move them too.
 //
 // # glTF units and axes
 //

@@ -11,6 +11,29 @@ import (
 	"github.com/trogonengine/core/contracts/assets"
 )
 
+// keyTimes reads a sampler's key times, in seconds: at least one, in order and
+// within a clip's 65535 ticks.
+func (im *gltfImport) keyTimes(s *gltf.AnimationSampler) ([]float32, error) {
+	t, err := im.accessor(s.Input, im.lim.MaxVertices-im.keys)
+	if err != nil {
+		return nil, err
+	}
+	if t.Count < 1 || t.ComponentType != gltf.ComponentFloat || t.Type != gltf.AccessorScalar {
+		return nil, corrupt("expected float animation times")
+	}
+	data, err := modeler.ReadAccessor(im.doc, t, nil)
+	if err != nil {
+		return nil, corrupt("times: %v", err)
+	}
+	times := data.([]float32)
+	for i, secs := range times {
+		if !(secs >= 0 && secs*60 <= 65535) || i > 0 && secs <= times[i-1] {
+			return nil, corrupt("invalid or unordered key time")
+		}
+	}
+	return times, nil
+}
+
 func (im *gltfImport) channel(s *gltf.AnimationSampler, path gltf.TRSProperty, node uint32) (assets.Channel, error) {
 	out := assets.Channel{Node: node, Step: s.Interpolation == gltf.InterpolationStep}
 	scale := 1.
@@ -25,18 +48,10 @@ func (im *gltfImport) channel(s *gltf.AnimationSampler, path gltf.TRSProperty, n
 	default:
 		return out, corrupt("invalid animation path %q", path)
 	}
-	t, err := im.accessor(s.Input, im.lim.MaxVertices-im.keys)
+	times, err := im.keyTimes(s)
 	if err != nil {
 		return out, err
 	}
-	if t.Count < 1 || t.ComponentType != gltf.ComponentFloat || t.Type != gltf.AccessorScalar {
-		return out, corrupt("expected float animation times")
-	}
-	data, err := modeler.ReadAccessor(im.doc, t, nil)
-	if err != nil {
-		return out, corrupt("times: %v", err)
-	}
-	times := data.([]float32)
 	cubic := s.Interpolation == gltf.InterpolationCubicSpline
 	count := len(times)
 	if cubic {
@@ -49,7 +64,7 @@ func (im *gltfImport) channel(s *gltf.AnimationSampler, path gltf.TRSProperty, n
 	if v.Count != count || v.ComponentType != gltf.ComponentFloat || (out.Path == assets.Rotation && v.Type != gltf.AccessorVec4) || (out.Path != assets.Rotation && v.Type != gltf.AccessorVec3) {
 		return out, corrupt("invalid animation output")
 	}
-	data, err = modeler.ReadAccessor(im.doc, v, nil)
+	data, err := modeler.ReadAccessor(im.doc, v, nil)
 	if err != nil {
 		return out, corrupt("values: %v", err)
 	}
@@ -78,9 +93,6 @@ func (im *gltfImport) channel(s *gltf.AnimationSampler, path gltf.TRSProperty, n
 		return nil
 	}
 	for i, secs := range times {
-		if !(secs >= 0 && secs*60 <= 65535) || i > 0 && secs <= times[i-1] {
-			return out, corrupt("invalid or unordered key time")
-		}
 		key := assets.Keyframe{Tick: secs * 60, Value: values[i]}
 		if cubic {
 			key.Value = values[3*i+1]
