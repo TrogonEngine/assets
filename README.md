@@ -106,9 +106,9 @@ go run github.com/trogonengine/assets/cmd/assetlink assets
 
 | Source | Program | Result |
 | --- | --- | --- |
-| `.blend`, `.fbx`, `.obj`, `.stl`, `.ply`, `.abc`, `.usd` | [Blender](https://www.blender.org/) | `crate.blend.glb` beside `crate.blend` |
+| `.blend`, `.fbx`, `.obj`, `.stl`, `.ply`, `.abc`, `.usd`, `.usda`, `.usdc`, `.usdz` | [Blender](https://www.blender.org/) | `crate.blend.glb` beside `crate.blend` |
 | `.svg` | [Inkscape](https://inkscape.org/) | `.png` |
-| `.mp3`, `.flac`, `.m4a`, `.opus`, `.aiff` | [FFmpeg](https://ffmpeg.org/) | `.wav` |
+| `.mp3`, `.flac`, `.m4a`, `.opus`, `.aif`, `.aiff` | [FFmpeg](https://ffmpeg.org/) | `.wav` |
 
 You need only the programs of the files you have; it is checked with Blender
 5.3, Inkscape 1.4 and FFmpeg. Commit the results: a game
@@ -153,6 +153,8 @@ By default, a mesh with a single submesh and at least 2,048 triangles gets meshl
 ```sh
 GOWORK=off CGO_ENABLED=0 go test -short ./...
 ```
+
+Omit `-short` to include the [conversion tests](link/programs_test.go). They run Blender, Inkscape and FFmpeg when those programs are installed.
 
 ## Releases and license
 
