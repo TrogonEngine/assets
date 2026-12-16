@@ -125,8 +125,8 @@ func importerByExt(byExt map[string]Importer, p string) Importer {
 }
 
 // Check inspects the asset tree in fsys the way [Baker.Scan] does, but
-// only reads it: it never creates a .meta file. It is the CI check over a
-// project's asset roots (tools/assetcheck). It reports, sorted by path:
+// only reads it. It never creates a .meta file, so CI can check the
+// project's asset roots without changing them. It reports, sorted by path:
 //
 //   - the path problems of [PathProblems];
 //   - a source an importer claims that has no .meta (the baker would
