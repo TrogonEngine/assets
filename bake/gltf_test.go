@@ -490,6 +490,7 @@ func FuzzGLTFImport(f *testing.F) {
 	f.Add(glbtest.Cube())
 	f.Add(quad(f, 4, nil))
 	f.Add(quad(f, 6, nil))
+	f.Add(face(f, animate("CUBICSPLINE", scalars(0, 2), scalars(0, 0, 0, 1, 4, 0, -2, 0, 1, 1, 0, 0))))
 	doc, _ := splitGLB(f, glbtest.Cube())
 	f.Add(mustJSON(f, doc))
 	f.Fuzz(func(t *testing.T, b []byte) {

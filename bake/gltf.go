@@ -55,7 +55,7 @@ type GLTFImporter struct{}
 func (GLTFImporter) Name() string { return "gltf" }
 
 // Version implements [Importer]. Bump it whenever the output changes.
-func (GLTFImporter) Version() int { return 3 }
+func (GLTFImporter) Version() int { return 4 }
 
 // Extensions implements [Importer].
 func (GLTFImporter) Extensions() []string { return []string{".glb", ".gltf"} }
@@ -146,6 +146,9 @@ type gltfImport struct {
 
 	influences map[int][]assets.Influence
 	radii      map[assets.GUID]float64
+	morphs     map[int]morphInfo         // by glTF mesh
+	reach      map[assets.GUID][]float64 // by baked mesh, of each target
+	deltas     int                       // vertices moved by morph targets so far
 	keys       int
 	textures   []texKey // in first-use order
 	texSeen    map[texKey]bool
@@ -336,6 +339,8 @@ func (im *gltfImport) checkView(v, off, count, elem int) error {
 func (im *gltfImport) run() error {
 	im.influences = make(map[int][]assets.Influence)
 	im.radii = make(map[assets.GUID]float64)
+	im.morphs = make(map[int]morphInfo)
+	im.reach = make(map[assets.GUID][]float64)
 	meshes := make([]assets.GUID, len(im.doc.Meshes))
 	for i, m := range im.doc.Meshes {
 		if err := im.ctx.Err(); err != nil {
@@ -348,6 +353,7 @@ func (im *gltfImport) run() error {
 		if mesh != nil {
 			meshes[i] = im.in.Emit(fmt.Sprintf("mesh/%d", i), mesh)
 			im.radii[meshes[i]] = meshRadius(mesh.Bounds)
+			im.reach[meshes[i]] = im.morphs[i].reach
 		}
 	}
 	for i, m := range im.doc.Materials {
@@ -406,11 +412,9 @@ func (im *gltfImport) mesh(i int, m *gltf.Mesh) (*assets.Mesh, error) {
 		idx   []uint32
 		out   = &assets.Mesh{Name: name, Layout: assets.StandardLayout}
 	)
-	if len(m.Weights) > 0 || slices.ContainsFunc(m.Primitives, func(p *gltf.Primitive) bool { return len(p.Targets) > 0 }) {
-		im.warn("mesh %q: morph targets not baked; the base shape is used", name)
-	}
+	var parts []part
 	for j, p := range m.Primitives {
-		pv, pi, err := im.primitive(name, j, p)
+		pv, pi, source, err := im.primitive(name, j, p)
 		if err != nil {
 			return nil, fmt.Errorf("mesh %q primitive %d: %w", name, j, err)
 		}
@@ -433,6 +437,7 @@ func (im *gltfImport) mesh(i int, m *gltf.Mesh) (*assets.Mesh, error) {
 				im.influences[i] = append(im.influences[i], v.influence)
 			}
 		}
+		parts = append(parts, part{p: p, index: j, base: len(verts), verts: pv, source: source})
 		verts = append(verts, pv...)
 		for _, x := range pi {
 			idx = append(idx, base+x)
@@ -466,6 +471,9 @@ func (im *gltfImport) mesh(i int, m *gltf.Mesh) (*assets.Mesh, error) {
 		idx = bakeLevels(out, verts, idx)
 	}
 	out.Indices = indexBytes(out.IndexFormat, idx)
+	if err := im.morphTargets(i, m, out, parts); err != nil {
+		return nil, err
+	}
 	return out, out.Validate(im.lim)
 }
 
@@ -493,38 +501,39 @@ func bounds(vs []vertex) assets.AABB {
 }
 
 // primitive reads one primitive as a triangle list. Strips and fans are
-// converted; points and lines are skipped with a warning.
-func (im *gltfImport) primitive(mesh string, j int, p *gltf.Primitive) ([]vertex, []uint32, error) {
+// converted; points and lines are skipped with a warning. The last result is
+// the vertex each one is a copy of, or nil if they are the file's.
+func (im *gltfImport) primitive(mesh string, j int, p *gltf.Primitive) ([]vertex, []uint32, []uint32, error) {
 	switch p.Mode {
 	case gltf.PrimitiveTriangles, gltf.PrimitiveTriangleStrip, gltf.PrimitiveTriangleFan:
 	default:
 		im.warn("mesh %q primitive %d: %s primitives not baked; only triangles are drawn", mesh, j, p.Mode)
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	pa, ok := p.Attributes[gltf.POSITION]
 	if !ok {
 		im.warn("mesh %q primitive %d has no POSITION; skipped", mesh, j)
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	acr, err := im.accessor(pa, im.lim.MaxVertices)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	// Primitives may share accessors, so the limit also holds for the
 	// file as a whole, checked before reading.
 	if im.vertices += acr.Count; im.vertices > im.lim.MaxVertices {
-		return nil, nil, fmt.Errorf("%w: the file has over %d vertices", assets.ErrLimit, im.lim.MaxVertices)
+		return nil, nil, nil, fmt.Errorf("%w: the file has over %d vertices", assets.ErrLimit, im.lim.MaxVertices)
 	}
 	pos, err := modeler.ReadPosition(im.doc, acr, nil)
 	if err != nil {
-		return nil, nil, corrupt("POSITION: %v", err)
+		return nil, nil, nil, corrupt("POSITION: %v", err)
 	}
 	n := len(pos)
 	verts := make([]vertex, n)
 	sc := im.s.Scale
 	for i, q := range pos {
 		if !finite(q[:]...) {
-			return nil, nil, corrupt("POSITION %d is not finite", i)
+			return nil, nil, nil, corrupt("POSITION %d is not finite", i)
 		}
 		verts[i].p = [3]float32{float32(mul(float64(q[0]), sc)), float32(mul(float64(q[1]), sc)), float32(mul(float64(q[2]), sc))}
 	}
@@ -533,17 +542,17 @@ func (im *gltfImport) primitive(mesh string, j int, p *gltf.Primitive) ([]vertex
 	if p.Indices != nil {
 		a, err := im.accessor(*p.Indices, im.lim.MaxIndices)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if im.indices += a.Count; im.indices > im.lim.MaxIndices {
-			return nil, nil, fmt.Errorf("%w: the file has over %d indices", assets.ErrLimit, im.lim.MaxIndices)
+			return nil, nil, nil, fmt.Errorf("%w: the file has over %d indices", assets.ErrLimit, im.lim.MaxIndices)
 		}
 		if idx, err = modeler.ReadIndices(im.doc, a, nil); err != nil {
-			return nil, nil, corrupt("indices: %v", err)
+			return nil, nil, nil, corrupt("indices: %v", err)
 		}
 		for k, x := range idx {
 			if int64(x) >= int64(n) {
-				return nil, nil, corrupt("index %d is %d, past %d vertices", k, x, n)
+				return nil, nil, nil, corrupt("index %d is %d, past %d vertices", k, x, n)
 			}
 		}
 	} else {
@@ -553,7 +562,7 @@ func (im *gltfImport) primitive(mesh string, j int, p *gltf.Primitive) ([]vertex
 		}
 	}
 	if p.Mode != gltf.PrimitiveTriangles && 3*(len(idx)-2) > im.lim.MaxIndices {
-		return nil, nil, fmt.Errorf("%w: %d strip or fan indices make over %d", assets.ErrLimit, len(idx), im.lim.MaxIndices)
+		return nil, nil, nil, fmt.Errorf("%w: %d strip or fan indices make over %d", assets.ErrLimit, len(idx), im.lim.MaxIndices)
 	}
 	idx = triangleList(p.Mode, idx)
 	if r := len(idx) % 3; r != 0 {
@@ -561,20 +570,20 @@ func (im *gltfImport) primitive(mesh string, j int, p *gltf.Primitive) ([]vertex
 		idx = idx[:len(idx)-r]
 	}
 	if len(idx) > im.lim.MaxIndices {
-		return nil, nil, fmt.Errorf("%w: %d indices (limit %d)", assets.ErrLimit, len(idx), im.lim.MaxIndices)
+		return nil, nil, nil, fmt.Errorf("%w: %d indices (limit %d)", assets.ErrLimit, len(idx), im.lim.MaxIndices)
 	}
 
 	if a, ok := p.Attributes[gltf.TEXCOORD_0]; ok {
 		uvs, err := im.read2(a, n, "TEXCOORD_0")
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		for i, uv := range uvs {
 			verts[i].uv = uv
 		}
 	}
 	if err := im.weights(p, verts); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	for _, a := range []string{gltf.TEXCOORD_1, gltf.COLOR_0} {
 		if _, ok := p.Attributes[a]; ok {
@@ -582,15 +591,16 @@ func (im *gltfImport) primitive(mesh string, j int, p *gltf.Primitive) ([]vertex
 		}
 	}
 
+	var source []uint32
 	na, hasNormals := p.Attributes[gltf.NORMAL]
 	if hasNormals {
 		a, err := im.accessor(na, n)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		ns, err := modeler.ReadNormal(im.doc, a, nil)
 		if err != nil || len(ns) != n {
-			return nil, nil, corrupt("NORMAL: %d of %d vertices: %v", len(ns), n, err)
+			return nil, nil, nil, corrupt("NORMAL: %d of %d vertices: %v", len(ns), n, err)
 		}
 		for i, v := range ns {
 			u, ok := v64(v).normalize()
@@ -603,8 +613,9 @@ func (im *gltfImport) primitive(mesh string, j int, p *gltf.Primitive) ([]vertex
 		// glTF: without normals, flat normals. Each corner gets its own
 		// vertex.
 		if im.vertices += len(idx) - n; im.vertices > im.lim.MaxVertices {
-			return nil, nil, fmt.Errorf("%w: flat shading gives the file over %d vertices", assets.ErrLimit, im.lim.MaxVertices)
+			return nil, nil, nil, fmt.Errorf("%w: flat shading gives the file over %d vertices", assets.ErrLimit, im.lim.MaxVertices)
 		}
+		source = slices.Clone(idx)
 		verts, idx = flatten(verts, idx)
 	}
 
@@ -612,11 +623,11 @@ func (im *gltfImport) primitive(mesh string, j int, p *gltf.Primitive) ([]vertex
 	if hasTangents && hasNormals {
 		a, err := im.accessor(ta, n)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		ts, err := modeler.ReadTangent(im.doc, a, nil)
 		if err != nil || len(ts) != n {
-			return nil, nil, corrupt("TANGENT: %d of %d vertices: %v", len(ts), n, err)
+			return nil, nil, nil, corrupt("TANGENT: %d of %d vertices: %v", len(ts), n, err)
 		}
 		for i, t := range ts {
 			verts[i].t = t
@@ -630,7 +641,7 @@ func (im *gltfImport) primitive(mesh string, j int, p *gltf.Primitive) ([]vertex
 	} else {
 		generateTangents(verts, idx)
 	}
-	return verts, idx, nil
+	return verts, idx, source, nil
 }
 
 func (im *gltfImport) read2(a, n int, what string) ([][2]float32, error) {
@@ -1003,6 +1014,10 @@ func (im *gltfImport) model(meshes []assets.GUID) (*assets.Model, error) {
 		}
 		if n.Mesh != nil {
 			mn.Mesh = meshes[*n.Mesh]
+			var err error
+			if mn.Morphs, err = im.nodeMorphs(i, n); err != nil {
+				return err
+			}
 		}
 		self := int32(len(m.Nodes))
 		remap[i] = uint32(self)
