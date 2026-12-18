@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.1.0-alpha.5 - 2026-12-16
+
+### Added
+
+- feat(link): use Blender, paint, vector and audio files directly ([#14](https://github.com/TrogonEngine/assets/pull/14))
+- feat(bake): morph targets and weight animations from glTF ([#11](https://github.com/TrogonEngine/assets/pull/11))
+
+### Changed
+
+- docs: verify a bake and load round trip ([#16](https://github.com/TrogonEngine/assets/pull/16))
+
+[Full comparison](https://github.com/TrogonEngine/assets/compare/v0.1.0-alpha.4...v0.1.0-alpha.5)
+
+## v0.1.0-alpha.4 - 2026-12-14
+
+### Changed
+
+- refactor(bake): return baked objects; callers write the pak ([#9](https://github.com/TrogonEngine/assets/pull/9))
+
+[Full comparison](https://github.com/TrogonEngine/assets/compare/v0.1.0-alpha.3...v0.1.0-alpha.4)
+
+## v0.1.0-alpha.3 - 2026-12-14
+
+### Added
+
+- feat(pak): one-file release packs with aligned entries, checked index and fuzzed reader ([#7](https://github.com/TrogonEngine/assets/pull/7))
+
+[Full comparison](https://github.com/TrogonEngine/assets/compare/v0.1.0-alpha.2...v0.1.0-alpha.3)
+
 ## v0.1.0-alpha.2 - 2026-12-14
 
 ### Fixed

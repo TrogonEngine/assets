@@ -12,15 +12,17 @@
 // keeps its GUID. [Baker.Scan] reports problems instead of guessing:
 // duplicate GUIDs (a copied .meta), names that differ only in case or are
 // not NFC ([PathProblems]), and orphaned .meta files. [Check] reports the
-// same and missing .meta files without writing anything; tools/assetcheck
-// runs it in tools/check.sh. Hidden paths (a name starting with '.') are
-// skipped; the cache lives in <root>/.engine/bake by default.
+// same and missing .meta files without writing anything.
+// Hidden paths (a name starting with '.') are skipped. The cache lives in
+// <root>/.engine/bake by default.
 //
 // # Importers
 //
 // [DefaultImporters] are:
 //
 //	texture   .png .jpg .jpeg  -> Texture: mips averaged in linear light
+//	          .psd .psb .kra
+//	          .ora .aseprite .ase
 //	                              for sRGB, BC7 / BC5 (normal maps) by
 //	                              default (decision 0003 option A)
 //	wgsl      .wgsl            -> Shader: #include expanded once per
@@ -102,6 +104,11 @@
 //	                     linear (metallic-roughness, occlusion; BC7) or
 //	                     normal (normal map; BC5 with Z reconstructed)
 //
+// Where a mesh, material or image has a "trogon_id" in its extras
+// ([IDExtra]), that takes the place of its index: "mesh/id/<id>". The
+// Blender add-on of package link writes one for everything it exports, so
+// references survive objects being added, removed, renamed and reordered.
+//
 // An image used both as colour and as data is baked once per use. Images
 // whose edges are not multiples of four are stored uncompressed (RGBA8),
 // with a warning. Texture compression follows decision 0003 option A
@@ -109,20 +116,27 @@
 //
 // # glTF support matrix
 //
-// What the importer bakes, converts, drops with a warning or fails on is
-// published in docs/guides/gltf-support.md (edge case §15.15: convert what
-// can be converted, fail loudly on the rest). In short: triangles, the
-// standard attributes, metallic-roughness materials and the default
-// scene's node tree bake; strips and fans convert to lists; animations,
-// skins, morph targets, cameras, TEXCOORD_1, COLOR_0, other scenes and
-// unsupported optional extensions are dropped with a warning; external
-// URIs and unsupported required extensions fail. TestGLTFSupportMatrix
-// asserts every warning and failure the matrix promises; change the two
-// together.
+// The importer supports triangles, the standard attributes,
+// metallic-roughness materials, skins, morph targets,
+// animations and the default scene's node tree. It converts strips and fans
+// to lists and warns when dropping cameras, TEXCOORD_1, COLOR_0, other
+// scenes and unsupported optional extensions. Buffers and images may be
+// embedded or read from the asset root. Remote URIs and unsupported
+// required extensions fail. TestGLTFSupportMatrix covers these cases.
 //
-// Mesh LOD is not generated: decision 0018 is open and its recommendation
-// (option B) leaves LOD out of Stage A; the mesh format reserves a LOD
-// count for it.
+// Single-submesh meshes with at least [LODMinTriangles] triangles get
+// meshlets and a level-of-detail chain. Set [GLTFSettings.NoLOD] to
+// disable both.
+//
+// # glTF morph targets
+//
+// A mesh's targets bake with its vertices ([assets.MorphTarget]): POSITION,
+// NORMAL and, where the mesh has authored tangents, TANGENT, dense or
+// sparse. They take the names in the mesh's extras.targetNames, or
+// "target/<i>" with a warning. The model's nodes carry the names and the
+// weights at rest, and its animations a track per target of every weights
+// channel. LODs and meshlets are built from the base shape; they share its
+// vertices, so the targets move them too.
 //
 // # glTF units and axes
 //

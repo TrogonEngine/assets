@@ -1,6 +1,7 @@
 package bake
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -701,8 +702,8 @@ func (b *Baker) Dependants(p string) []string {
 }
 
 // Export bakes everything and writes each output as "<guid>.g3b" into dir,
-// the layout the plugin's DirSource reads: a release build's assets until
-// the .pak arrives (M6). The pack depends only on the sources, their
+// the layout the plugin's DirSource reads. For a .pak, use [Baker.Objects]
+// and pak.Write. The directory export depends only on the sources, their
 // .meta files and the importers, not on where the root, cache or dir are,
 // nor on what the cache held: a damaged object is imported again. Export
 // leaves dir holding exactly this pack: it removes "<guid>.g3b" files of
@@ -733,6 +734,39 @@ func (b *Baker) Export(ctx context.Context, dir string) error {
 		}
 	}
 	return prunePack(dir, keep)
+}
+
+// Object is one baked object: the asset's GUID and its .g3b bytes.
+type Object struct {
+	GUID assets.GUID
+	Data []byte
+}
+
+// Objects bakes everything and returns every baked object, sorted by GUID: the
+// release build's assets, ready for pak.Write. Like [Baker.Export], they
+// depend only on the sources, their .meta files and the importers: two
+// clean bakes of one tree, in any two directories, give the same outputs
+// and so byte-identical paks (§15.15, M6.11). Package bake does not write
+// the pak itself, so that it stays independent of package pak.
+func (b *Baker) Objects(ctx context.Context) ([]Object, error) {
+	if err := b.BakeAll(ctx); err != nil {
+		return nil, err
+	}
+	var out []Object
+	for _, s := range b.allSources() {
+		s.mu.Lock()
+		order := slices.Clone(s.order)
+		s.mu.Unlock()
+		for _, o := range order {
+			data, err := b.object(ctx, s, o.GUID)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", s.path, err)
+			}
+			out = append(out, Object{GUID: o.GUID, Data: data})
+		}
+	}
+	slices.SortFunc(out, func(x, y Object) int { return bytes.Compare(x.GUID[:], y.GUID[:]) })
+	return out, nil
 }
 
 // prunePack removes the files in dir that an earlier or interrupted export

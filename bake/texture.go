@@ -33,7 +33,10 @@ type TextureSettings struct {
 	MaxSize uint32 `json:"max_size,omitempty"`
 }
 
-// TextureImporter imports PNG and JPEG files as [assets.Texture].
+// TextureImporter imports PNG and JPEG files as [assets.Texture], and the
+// files of Photoshop, Krita, Aseprite and other programs that write
+// OpenRaster. Of those it takes the picture with all visible layers; the
+// frames of an Aseprite animation lie side by side.
 type TextureImporter struct{}
 
 // Name implements [Importer].
@@ -43,7 +46,9 @@ func (TextureImporter) Name() string { return "texture" }
 func (TextureImporter) Version() int { return 1 }
 
 // Extensions implements [Importer].
-func (TextureImporter) Extensions() []string { return []string{".png", ".jpg", ".jpeg"} }
+func (TextureImporter) Extensions() []string {
+	return []string{".png", ".jpg", ".jpeg", ".psd", ".psb", ".kra", ".ora", ".aseprite", ".ase"}
+}
 
 // Import implements [Importer].
 func (TextureImporter) Import(ctx context.Context, in *ImportContext) error {
@@ -66,32 +71,45 @@ func (TextureImporter) Import(ctx context.Context, in *ImportContext) error {
 	return nil
 }
 
-// DecodeImage decodes a PNG or JPEG into tightly packed, non-premultiplied
-// RGBA8. It checks the dimensions against the limits before decoding the
-// pixels (§15.15).
+// DecodeImage decodes a PNG, JPEG, Photoshop, Krita, OpenRaster or Aseprite
+// image into tightly packed, non-premultiplied RGBA8. It checks the
+// dimensions against the limits before decoding the pixels (§15.15).
 func DecodeImage(data []byte, lim assets.Limits) (rgba []byte, w, h int, err error) {
+	decode := paintFormat(data)
+	if decode == nil {
+		decode = decodeStandard
+	}
+	img, err := decode(data, lim)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return img.Pix, img.Rect.Dx(), img.Rect.Dy(), nil
+}
+
+// decodeStandard decodes the formats that package image knows.
+func decodeStandard(data []byte, lim assets.Limits) (*image.NRGBA, error) {
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		if bytes.HasPrefix(data, []byte("version https://git-lfs")) {
-			return nil, 0, 0, fmt.Errorf("%w: a Git LFS pointer, not image data; run git lfs pull", assets.ErrUnsupported)
+			return nil, fmt.Errorf("%w: a Git LFS pointer, not image data; run git lfs pull", assets.ErrUnsupported)
 		}
-		return nil, 0, 0, fmt.Errorf("%w: %v", assets.ErrCorrupt, err)
+		return nil, fmt.Errorf("%w: %v", assets.ErrCorrupt, err)
 	}
 	// Sources may be up to twice the baked limit: bake halves them to fit.
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 2*int(lim.MaxTextureSize) || cfg.Height > 2*int(lim.MaxTextureSize) {
-		return nil, 0, 0, fmt.Errorf("%w: %s image of %dx%d", assets.ErrLimit, format, cfg.Width, cfg.Height)
+	if err := checkSize(format, cfg.Width, cfg.Height, lim); err != nil {
+		return nil, err
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return nil, 0, 0, fmt.Errorf("%w: %v", assets.ErrCorrupt, err)
+		return nil, fmt.Errorf("%w: %v", assets.ErrCorrupt, err)
 	}
 	b := img.Bounds()
 	n, ok := img.(*image.NRGBA)
-	if !ok || n.Stride != 4*b.Dx() {
+	if !ok || n.Stride != 4*b.Dx() || b.Min != (image.Point{}) {
 		n = image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 		draw.Draw(n, n.Bounds(), img, b.Min, draw.Src)
 	}
-	return n.Pix, b.Dx(), b.Dy(), nil
+	return n, nil
 }
 
 // BakeTexture builds a baked texture from RGBA8 pixels: scaled to fit,

@@ -19,6 +19,8 @@ func meshRadius(box assets.AABB) float64 {
 // preserves radius, an interpolated translation cannot exceed the larger
 // endpoint norm, and a scale is bounded by its largest absolute component.
 // Skin weights are convex, so the joint envelopes also cover the blend.
+// Morph targets move a vertex before its joints do, at most by the sum of
+// their reaches times their weights.
 func (im *gltfImport) envelope(m *assets.Model, a *assets.Animation) assets.AABB {
 	type extent struct{ offset, scale float64 }
 	local := make([]extent, len(m.Nodes))
@@ -57,11 +59,11 @@ func (im *gltfImport) envelope(m *assets.Model, a *assets.Animation) assets.AABB
 			e.scale *= p.scale
 		}
 		if !n.Mesh.IsZero() {
-			r = max(r, e.offset+e.scale*im.radii[n.Mesh])
+			r = max(r, e.offset+e.scale*(im.radii[n.Mesh]+im.morphRadius(uint32(i), &n, a)))
 		}
 	}
 	for _, b := range m.Bindings {
-		radius := im.radii[m.Nodes[b.Node].Mesh]
+		radius := im.radii[m.Nodes[b.Node].Mesh] + im.morphRadius(b.Node, &m.Nodes[b.Node], a)
 		for j, n := range b.Joints {
 			mat := b.InverseBind[j]
 			var sum float64

@@ -143,7 +143,17 @@ func (im *gltfImport) motion(m *assets.Model, nodes map[int]uint32) error {
 				return corrupt("unreachable animation node %d", *ch.Target.Node)
 			}
 			if ch.Target.Path == gltf.TRSWeights {
-				im.warn("morph weight tracks not baked")
+				targets := len(m.Nodes[n].Morphs)
+				if targets == 0 {
+					im.warn("animation %q: node %d has no morph targets; its weights are not baked", clip.Name, *ch.Target.Node)
+					continue
+				}
+				tracks, last, err := im.weightTracks(a.Samplers[ch.Sampler], n, targets)
+				if err != nil {
+					return fmt.Errorf("animation %d: %w", i, err)
+				}
+				clip.Morphs = append(clip.Morphs, tracks...)
+				clip.Duration = max(clip.Duration, uint16(math.Ceil(float64(last))))
 				continue
 			}
 			track, err := im.channel(a.Samplers[ch.Sampler], ch.Target.Path, n)
@@ -153,7 +163,7 @@ func (im *gltfImport) motion(m *assets.Model, nodes map[int]uint32) error {
 			clip.Channels = append(clip.Channels, track)
 			clip.Duration = max(clip.Duration, uint16(math.Ceil(float64(track.Keys[len(track.Keys)-1].Tick))))
 		}
-		if len(clip.Channels) > 0 {
+		if len(clip.Channels)+len(clip.Morphs) > 0 {
 			clip.Bounds = im.envelope(m, &clip)
 			m.Animations = append(m.Animations, clip)
 		}

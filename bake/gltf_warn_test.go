@@ -53,7 +53,7 @@ func TestGLTFSupportMatrix(t *testing.T) {
 		}), "uses TEXCOORD_1; baked meshes carry TEXCOORD_0 only"},
 		{"Morph targets", cubeWith(t, func(d map[string]any) {
 			cubePrimitive(d)["targets"] = []any{map[string]any{"POSITION": 1}}
-		}), `mesh "Cube": morph targets not baked; the base shape is used`},
+		}), `mesh "Cube": extras.targetNames names 0 of 1 morph targets; the others are target/<i>`},
 		{"Cameras", cubeWith(t, func(d map[string]any) {
 			d["cameras"] = []any{map[string]any{"type": "perspective", "perspective": map[string]any{"yfov": 1, "znear": 0.1}}}
 		}), "1 cameras not baked"},
