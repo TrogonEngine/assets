@@ -85,6 +85,15 @@ Run the [shader example](example_test.go) from this repository. It creates a tem
 GOWORK=off CGO_ENABLED=0 go test -run '^ExampleOpenDirSource$' -v .
 ```
 
+## Ship mods
+
+The asset plugin automatically reads optional `mods/*.pak` files beside the
+game executable. A standalone `NewRegistry` uses only its configured source.
+For gameplay scripts or headless games, register the mod runtime plugin with
+a game-defined event API. It provides `runtime.CapMods`. The asset plugin
+shares this manager. See [Mod support](MODS.md) for packaging, load order,
+scripting, the F1 menu and recovery.
+
 ## What it imports
 
 | Source | Result |
