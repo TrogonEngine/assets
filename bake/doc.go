@@ -12,9 +12,9 @@
 // keeps its GUID. [Baker.Scan] reports problems instead of guessing:
 // duplicate GUIDs (a copied .meta), names that differ only in case or are
 // not NFC ([PathProblems]), and orphaned .meta files. [Check] reports the
-// same and missing .meta files without writing anything; tools/assetcheck
-// runs it in tools/check.sh. Hidden paths (a name starting with '.') are
-// skipped; the cache lives in <root>/.engine/bake by default.
+// same and missing .meta files without writing anything.
+// Hidden paths (a name starting with '.') are skipped. The cache lives in
+// <root>/.engine/bake by default.
 //
 // # Importers
 //
@@ -116,20 +116,17 @@
 //
 // # glTF support matrix
 //
-// What the importer bakes, converts, drops with a warning or fails on is
-// published in docs/guides/gltf-support.md (edge case §15.15: convert what
-// can be converted, fail loudly on the rest). In short: triangles, the
-// standard attributes, metallic-roughness materials, skins, morph targets,
-// animations and the default scene's node tree bake; strips and fans convert
-// to lists; cameras, TEXCOORD_1, COLOR_0, other scenes and
-// unsupported optional extensions are dropped with a warning; external
-// URIs and unsupported required extensions fail. TestGLTFSupportMatrix
-// asserts every warning and failure the matrix promises; change the two
-// together.
+// The importer supports triangles, the standard attributes,
+// metallic-roughness materials, skins, morph targets,
+// animations and the default scene's node tree. It converts strips and fans
+// to lists and warns when dropping cameras, TEXCOORD_1, COLOR_0, other
+// scenes and unsupported optional extensions. Buffers and images may be
+// embedded or read from the asset root. Remote URIs and unsupported
+// required extensions fail. TestGLTFSupportMatrix covers these cases.
 //
-// Mesh LOD is not generated: decision 0018 is open and its recommendation
-// (option B) leaves LOD out of Stage A; the mesh format reserves a LOD
-// count for it.
+// Single-submesh meshes with at least [LODMinTriangles] triangles get
+// meshlets and a level-of-detail chain. Set [GLTFSettings.NoLOD] to
+// disable both.
 //
 // # glTF morph targets
 //

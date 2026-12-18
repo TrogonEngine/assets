@@ -740,8 +740,8 @@ func (b *Baker) Dependants(p string) []string {
 }
 
 // Export bakes everything and writes each output as "<guid>.g3b" into dir,
-// the layout the plugin's DirSource reads: a release build's assets until
-// the .pak arrives (M6). The pack depends only on the sources, their
+// the layout the plugin's DirSource reads. For a .pak, use [Baker.Objects]
+// and pak.Write. The directory export depends only on the sources, their
 // .meta files and the importers, not on where the root, cache or dir are,
 // nor on what the cache held: a damaged object is imported again. Export
 // leaves dir holding exactly this pack: it removes "<guid>.g3b" files of
