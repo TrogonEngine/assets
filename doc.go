@@ -2,9 +2,9 @@
 // streams baked assets in by GUID, the VRAM account, and the file watcher
 // behind hot reload. It provides [assets.CapAssets] and stores the
 // [assets.Registry] and [assets.VRAM] resources. The formats are in
-// contracts/assets; the bake library (importers, .meta files, the bake
-// cache, the glTF importer) is plugins/assets/bake, and the texture
-// block-compression codec is plugins/assets/bake/bc. A release build
+// github.com/trogonengine/core/contracts/assets. The importers, .meta
+// files and bake cache live in github.com/trogonengine/assets/bake, and
+// the texture block-compression codec lives in its bc package. A release build
 // links bc (to decompress where BC sampling is missing) but not bake.
 //
 // # One runtime loader
@@ -13,7 +13,7 @@
 // contracts/assets, in a dev build and a release build alike (§11):
 //
 //   - release: [DirSource], a directory of <guid>.g3b files (what
-//     bake.Baker.Export writes), or [MemSource]; the pak reader is M6;
+//     bake.Baker.Export writes), or [MemSource] for embedded bytes.
 //   - dev: bake.Baker, which bakes sources on first use into its
 //     content-addressed cache and serves the same bytes. It is also a
 //     [ChangeSource], which turns on hot reload.
@@ -69,7 +69,7 @@
 // # VRAM
 //
 // [VRAMAccount] implements [assets.VRAM]: the renderer's GPU memory is
-// reported into it by category (plugins/scenerender reports the change once
+// reported into it by category (render/scenerender reports the change once
 // a frame), and the account tracks use, peak and a budget. When a texture would not fit the headroom, the loader drops its
 // largest mips (down to RegistryConfig.MinMipEdge) before it is uploaded,
 // and counts the drop; the stats are a JSON struct for the debug tools.

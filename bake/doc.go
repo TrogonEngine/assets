@@ -29,10 +29,12 @@
 //	                              ([MaterialFile], schema_version 1)
 //	wav       .wav             -> PCM blob with optional loop_start and loop_end
 //	                              in source frames (exclusive end)
+//	ogg       .ogg             -> Vorbis stream with the same loop units
+//	hdr       .hdr             -> Prefiltered Radiance sky blob
 //	gltf      .glb .gltf       -> Model, Meshes, Materials, Textures
 //	                              (see "glTF import" below)
 //
-// plus [RawImporter] for files baked as blobs. Formats that belong to
+// Add [RawImporter] explicitly to bake other files as blobs. Formats that belong to
 // another plugin (the world plugin's .scene and .prefab files) have
 // importers written against [assets.Importer], which [Adapt] turns into
 // importers of this package; the composition root adds them to

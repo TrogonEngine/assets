@@ -14,8 +14,8 @@ import (
 
 // Source supplies baked asset bytes by GUID: the one runtime loader reads
 // every asset through it (§11). A release build reads a directory of baked
-// files (later, a .pak); a dev build reads through the bake cache, baking
-// in-process on demand (plugins/assets/bake), so dev and release load the
+// files. A dev build reads through the bake cache, baking in-process
+// on demand (github.com/trogonengine/assets/bake), so dev and release load the
 // same formats with the same code.
 //
 // Open is called from loader tasks, concurrently, and must honour ctx. It
@@ -40,10 +40,8 @@ type ChangeSource interface {
 }
 
 // DirSource reads baked files named "<guid>.g3b" from one directory,
-// confined to it with [os.Root]. It is the release loader until the .pak
-// arrives (M6). Its lookups are exact-case on every OS (vfs.FS): a file
-// named with the GUID in upper case is not found on Windows or macOS
-// either, as it would not be on Linux or in the pak.
+// confined to it with [os.Root]. Lookups are case-sensitive on every OS.
+// The filename must match the spelling produced by GUID.String.
 type DirSource struct {
 	root *os.Root
 	fs   *vfs.FS
@@ -53,7 +51,8 @@ type DirSource struct {
 // BakedExt is the file extension of a baked asset file.
 const BakedExt = ".g3b"
 
-// OpenDirSource opens dir as a DirSource.
+// OpenDirSource opens dir as a DirSource. Pass assets.DefaultLimits()
+// from the Core asset contract for the standard file size limit.
 func OpenDirSource(dir string, lim assets.Limits) (*DirSource, error) {
 	r, err := os.OpenRoot(dir)
 	if err != nil {
