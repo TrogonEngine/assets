@@ -168,12 +168,18 @@ func (MaterialImporter) Version() int { return 1 }
 func (MaterialImporter) Extensions() []string { return []string{".material"} }
 
 // Import implements [Importer].
-func (MaterialImporter) Import(_ context.Context, in *ImportContext) error {
+func (MaterialImporter) Import(ctx context.Context, in *ImportContext) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var f MaterialFile
 	// encoding/json/v2 rejects duplicate keys, which catches a badly
 	// resolved merge (§7); unknown keys are typos.
 	if err := json.Unmarshal(in.Source, &f, json.RejectUnknownMembers(true)); err != nil {
 		return fmt.Errorf("%w: %s: %v", assets.ErrCorrupt, in.Path, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	m, err := f.Material()
 	if err != nil {
