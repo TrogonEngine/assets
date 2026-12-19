@@ -137,8 +137,9 @@ type Registry struct {
 	seq  uint64
 	wake chan struct{}
 
-	group *core.TaskGroup
-	ctx   context.Context
+	ctx       context.Context // shared by requests queued before and after Start
+	cancel    context.CancelFunc
+	stopGroup func() bool
 }
 
 var _ assets.Registry = (*Registry)(nil)
@@ -167,6 +168,7 @@ func NewRegistry(cfg RegistryConfig) (*Registry, error) {
 	if log == nil {
 		log = slog.Default()
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	r := &Registry{
 		cfg:    cfg,
 		lim:    cfg.Limits,
@@ -179,7 +181,7 @@ func NewRegistry(cfg RegistryConfig) (*Registry, error) {
 		subs:   map[int]func(assets.Event){},
 		flight: newFlight[loadKey, assets.Asset](cfg.FailureTTL),
 		wake:   make(chan struct{}, cfg.Loaders),
-		ctx:    context.Background(),
+		ctx:    ctx, cancel: cancel,
 	}
 	// Slot 0 is never used, so the zero Handle refers to nothing.
 	r.slots = append(r.slots, slot{})
@@ -190,10 +192,19 @@ func NewRegistry(cfg RegistryConfig) (*Registry, error) {
 // down.
 func (r *Registry) Start(g *core.TaskGroup) error {
 	r.mu.Lock()
-	r.group, r.ctx = g, g.Context()
+	if r.closed {
+		r.mu.Unlock()
+		return assets.ErrClosed
+	}
+	if r.stopGroup != nil {
+		r.mu.Unlock()
+		return errors.New("assets: registry already started")
+	}
+	r.stopGroup = context.AfterFunc(g.Context(), r.Close)
 	r.mu.Unlock()
 	for i := range r.cfg.Loaders {
 		if err := g.Go(fmt.Sprintf("loader-%d", i), r.loader); err != nil {
+			r.Close()
 			return err
 		}
 	}
@@ -205,8 +216,24 @@ func (r *Registry) Start(g *core.TaskGroup) error {
 // with their group.
 func (r *Registry) Close() {
 	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return
+	}
 	r.closed = true
+	if r.stopGroup != nil {
+		r.stopGroup()
+	}
+	r.cancel()
 	r.mu.Unlock()
+	// No frame or loader is required to finish outstanding queued work.
+	r.qmu.Lock()
+	pending := r.q
+	r.q = nil
+	r.qmu.Unlock()
+	for _, j := range pending {
+		j.finish(nil, assets.ErrClosed)
+	}
 }
 
 // VRAM returns the registry's VRAM account.
@@ -225,6 +252,11 @@ func (r *Registry) signal() {
 // enqueue queues a load for the loader tasks.
 func (r *Registry) enqueue(ctx context.Context, key loadKey, prio int, finish func(assets.Asset, error)) {
 	r.qmu.Lock()
+	if r.ctx.Err() != nil {
+		r.qmu.Unlock()
+		finish(nil, assets.ErrClosed)
+		return
+	}
 	r.seq++
 	heap.Push(&r.q, &job{ctx: ctx, key: key, prio: prio, seq: r.seq, finish: finish})
 	r.qmu.Unlock()
@@ -250,6 +282,8 @@ func (r *Registry) loader(ctx context.Context) error {
 		if j == nil {
 			select {
 			case <-ctx.Done():
+				return nil
+			case <-r.ctx.Done():
 				return nil
 			case <-r.wake:
 				continue
@@ -299,6 +333,10 @@ func (r *Registry) loadOne(ctx context.Context, g assets.GUID) (assets.Asset, er
 // caller's ctx has ended. Tools and tests use it; the game uses Request.
 func (r *Registry) Load(ctx context.Context, g assets.GUID) (assets.Asset, error) {
 	r.mu.RLock()
+	if r.closed {
+		r.mu.RUnlock()
+		return nil, assets.ErrClosed
+	}
 	key := loadKey{g, r.epochs[g]}
 	parent := r.ctx
 	r.mu.RUnlock()
@@ -553,6 +591,8 @@ func (r *Registry) Wait(ctx context.Context, h assets.Handle) error {
 	r.mu.RUnlock()
 	select {
 	case <-ready:
+	case <-r.ctx.Done():
+		return assets.ErrClosed
 	case <-ctx.Done():
 		return ctx.Err()
 	}

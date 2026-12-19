@@ -651,6 +651,7 @@ func (b *Baker) Changed(ctx context.Context, paths []string) ([]assets.GUID, err
 				changed[old.guid] = true
 				b.mu.Lock()
 				b.removeLocked(old)
+				delete(affected, srcPath)
 				b.mu.Unlock()
 			}
 			continue
@@ -678,6 +679,10 @@ func (b *Baker) Changed(ctx context.Context, paths []string) ([]assets.GUID, err
 				changed[g] = true
 			}
 			old.mu.Unlock()
+			// Keep the old hashes for change detection, but bake the registered source.
+			prev := affected[srcPath]
+			prev.s = s
+			affected[srcPath] = prev
 		}
 		snapshot(s)
 	}
